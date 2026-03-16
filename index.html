@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>蔵書管理アプリ（ISBNバーコード読取）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
+</head>
+<body class="text-slate-800 min-h-screen bg-slate-50">
+
+<div class="max-w-5xl mx-auto p-6">
+<h1 class="text-2xl font-bold mb-4">蔵書管理アプリ</h1>
+
+<div class="flex gap-3 mb-4 flex-wrap">
+<button id="start-btn" class="px-4 py-2 bg-blue-600 text-white rounded">カメラ起動</button>
+<button id="stop-btn" class="px-4 py-2 bg-slate-700 text-white rounded">カメラ停止</button>
+<button id="export-btn" class="px-4 py-2 bg-emerald-600 text-white rounded">エクスポート</button>
+<button id="import-btn" class="px-4 py-2 bg-amber-500 text-white rounded">インポート</button>
+<button id="clear-btn" class="px-4 py-2 bg-red-500 text-white rounded">全削除</button>
+<input id="import-file" type="file" accept=".csv" class="hidden">
+</div>
+
+<div id="scanner" class="w-80 h-48 bg-black mb-4"></div>
+
+<div class="mb-4">
+状態: <span id="status">待機中</span><br>
+検出ISBN: <span id="last-isbn">なし</span>
+</div>
+
+<ul id="book-list" class="space-y-3"></ul>
+</div>
+
+<script>
+
+const STORAGE_KEY="books_db";
+let books=JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]");
+
+const list=document.getElementById("book-list");
+const status=document.getElementById("status");
+const lastIsbn=document.getElementById("last-isbn");
+
+function save(){
+localStorage.setItem(STORAGE_KEY,JSON.stringify(books));
+}
+
+function render(){
+
+list.innerHTML="";
+
+books.forEach(b=>{
+
+const li=document.createElement("li");
+
+li.className="p-3 border bg-white rounded";
+
+li.innerHTML=`
+<b>${b.title}</b><br>
+著者: ${b.author}<br>
+ISBN: ${b.isbn}
+<button data-isbn="${b.isbn}" class="ml-3 text-red-600 delete">削除</button>
+`;
+
+list.appendChild(li);
+
+});
+
+document.querySelectorAll(".delete").forEach(btn=>{
+btn.onclick=()=>{
+
+books=books.filter(x=>x.isbn!==btn.dataset.isbn);
+save();
+render();
+
+};
+});
+
+}
+
+render();
+
+async function fetchBook(isbn){
+
+const url=`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`;
+const res=await fetch(url);
+const data=await res.json();
+
+const book=data[`ISBN:${isbn}`];
+
+if(!book){
+
+return{
+isbn:isbn,
+title:"タイトル不明",
+author:"著者不明"
+};
+
+}
+
+let author="著者不明";
+
+if(book.authors){
+author=book.authors.map(a=>a.name).join("、");
+}
+
+return{
+isbn:isbn,
+title:book.title||"タイトル不明",
+author:author
+};
+
+}
+
+async function register(isbn){
+
+if(books.find(b=>b.isbn===isbn)){
+status.textContent="登録済み";
+return;
+}
+
+status.textContent="書籍情報取得中...";
+
+const book=await fetchBook(isbn);
+
+books.unshift(book);
+
+save();
+render();
+
+status.textContent="登録しました";
+
+}
+
+function detected(res){
+
+const code=res.codeResult.code;
+
+lastIsbn.textContent=code;
+
+if(/^97[89]\d{10}$/.test(code)){
+
+register(code);
+
+}
+
+}
+
+function start(){
+
+Quagga.init({
+
+inputStream:{
+type:"LiveStream",
+target:document.querySelector('#scanner'),
+constraints:{facingMode:"environment"}
+},
+
+decoder:{
+readers:["ean_reader"]
+}
+
+},err=>{
+
+if(err){
+status.textContent="カメラ起動失敗";
+return;
+}
+
+Quagga.start();
+Quagga.onDetected(detected);
+status.textContent="カメラ起動";
+
+});
+
+}
+
+function stop(){
+
+Quagga.stop();
+status.textContent="カメラ停止";
+
+}
+
+document.getElementById("start-btn").onclick=start;
+document.getElementById("stop-btn").onclick=stop;
+
+document.getElementById("clear-btn").onclick=()=>{
+
+books=[];
+save();
+render();
+
+};
+
+function exportCSV(){
+
+if(books.length==0)return;
+
+let csv="isbn,title,author\n";
+
+books.forEach(b=>{
+
+csv+=`${b.isbn},"${b.title}","${b.author}"\n`;
+
+});
+
+const blob=new Blob(["\uFEFF"+csv],{type:"text/csv"});
+
+const url=URL.createObjectURL(blob);
+
+const a=document.createElement("a");
+a.href=url;
+a.download="books.csv";
+a.click();
+
+URL.revokeObjectURL(url);
+
+}
+
+document.getElementById("export-btn").onclick=exportCSV;
+
+document.getElementById("import-btn").onclick=()=>{
+document.getElementById("import-file").click();
+};
+
+document.getElementById("import-file").onchange=e=>{
+
+const file=e.target.files[0];
+
+const reader=new FileReader();
+
+reader.onload=()=>{
+
+const rows=reader.result.split("\n").slice(1);
+
+rows.forEach(r=>{
+
+const cols=r.split(",");
+
+if(cols.length<3)return;
+
+const isbn=cols[0];
+const title=cols[1]?.replace(/"/g,"");
+const author=cols[2]?.replace(/"/g,"");
+
+if(!books.find(b=>b.isbn===isbn)){
+books.unshift({isbn,title,author});
+}
+
+});
+
+save();
+render();
+
+};
+
+reader.readAsText(file);
+
+};
+
+</script>
+
+</body>
+</html>
